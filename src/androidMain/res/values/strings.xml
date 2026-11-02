@@ -2626,8 +2626,12 @@
     <string name="ricaricami_m1_3_ord_single">Ordinary Nr.1 3 zones Mi1-Mi3</string>
     <!-- Ricaricami (2024, MIFARE Ultralight EV1) -->
     <string name="ricaricami2004_rides_remaining">Rides remaining</string>
+    <string name="ricaricami2004_block">Ticket block</string>
     <string name="ricaricami2004_counter_0">Ticket counter (raw)</string>
-    <string name="ricaricami2004_counter_2">Monitoring counter (raw)</string>
+    <string name="ricaricami2004_counter_2">Event counter (raw)</string>
+    <string name="ricaricami2004_counters_raw">One-way counters (raw)</string>
+    <string name="ricaricami2004_contract_desc">Contract descriptor (raw)</string>
+    <string name="ricaricami2004_ticket_type">Ticket type</string>
     <string name="ricaricami2004_taps">Recent validations</string>
     <string name="ricaricami2004_tap_in">Tap-in</string>
     <string name="ricaricami2004_tap_out">Tap-out</string>

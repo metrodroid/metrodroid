@@ -35,15 +35,26 @@ import au.id.micolous.metrodroid.util.NumberUtils
  * Layout derived from diffs of the collected dataset (see the documentation in
  * [Ricaricami2004UltralightTransitData]):
  *
- * - timestamp page: bits 8..23 = daycode + 4 x minutes-of-day,
+ * - timestamp page: bits 8..23 = 3-bit state code + 4 x minutes-of-day,
  *   byte 3 = reader family (0x04 ATM, 0x08 Trenord)
  * - event page: byte 0 = event kind, byte 3 = station code
  * - info page: reader-dependent, not decoded
+ *
+ * The slot letter is shown next to the event kind so that a pair of taps can always be
+ * traced back to pages 24-26 (A) or 30-32 (B).
  */
 @Parcelize
 data class Ricaricami2004Tap(
         val slot: String,
         val timeMinutes: Int?,
+        /**
+         * Unresolved 3-bit code carried in bits 13..15 of the timestamp word.
+         *
+         * It is **not** a date: the same card on the same day can carry different values,
+         * and two tickets issued on consecutive days share the same value. It is exposed
+         * for diagnostics only and never used to derive a day.
+         */
+        val stateCode: Int?,
         val stationCode: Int?,
         val reader: Int?,
         val kindCode: Int?,
@@ -79,7 +90,7 @@ data class Ricaricami2004Tap(
         get() = listOf(timeString, stationString).joinToString(" — ")
 
     fun toListItems(): ListItemInterface = ListItem(
-            FormattedString(kindString),
+            FormattedString("$kindString ($slot)"),
             FormattedString(displayText))
 
     companion object {
@@ -92,11 +103,17 @@ data class Ricaricami2004Tap(
             return if (raw % 4 == 0 && raw / 4 < 1440) raw / 4 else null
         }
 
+        /** Bits 13..15 of the timestamp word: unknown per-validation state code. */
+        fun unwrapStateCode(t16: Int): Int = (t16 ushr 13) and 0x7
+
         fun parse(slot: String, timestamp: ImmutableByteArray, event: ImmutableByteArray,
                   info: ImmutableByteArray, stationNames: Map<Int, String>):
-                Ricaricami2004Tap = Ricaricami2004Tap(
+                Ricaricami2004Tap {
+            val t16 = timestamp.byteArrayToInt(1, 2)
+            return Ricaricami2004Tap(
                 slot = slot,
-                timeMinutes = unwrapTime(timestamp.byteArrayToInt(1, 2)),
+                timeMinutes = unwrapTime(t16),
+                stateCode = unwrapStateCode(t16),
                 stationCode = event[3].toInt() and 0xFF,
                 reader = timestamp[3].toInt() and 0xFF,
                 kindCode = event[0].toInt() and 0xFF,
@@ -104,5 +121,6 @@ data class Ricaricami2004Tap(
                 eventWord = event,
                 infoWord = info,
                 stationNames = stationNames)
+        }
     }
 }

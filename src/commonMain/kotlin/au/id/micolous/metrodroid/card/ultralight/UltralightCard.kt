@@ -56,10 +56,12 @@ data class UltralightCard constructor(
         val cardRawModel: UltralightTypeRaw? = null,
         /**
          * One-way counters, as reported by GET_COUNTER (Ultralight EV1 and NTAG).
-         * Unreadable counters are omitted; empty on cards older than EV1 or on
-         * dumps from previous app versions.
+         * The list is positional: index 0 is Counter0, index 1 is Counter1 and so on.
+         * A null entry means that counter could not be read, so a failed read never
+         * shifts the remaining counters to the wrong index.
+         * Empty on cards older than EV1 or on dumps from previous app versions.
          */
-        val counters: List<Int> = emptyList()
+        val counters: List<Int?> = emptyList()
 ) : CardProtocol() {
     override val manufacturingInfo: List<ListItemInterface>?
         get() {

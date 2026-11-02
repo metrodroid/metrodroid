@@ -34,6 +34,7 @@ import au.id.micolous.metrodroid.ui.HeaderListItem
 import au.id.micolous.metrodroid.ui.ListItem
 import au.id.micolous.metrodroid.ui.ListItemInterface
 import au.id.micolous.metrodroid.util.ImmutableByteArray
+import au.id.micolous.metrodroid.util.NumberUtils
 
 /**
  * "RicaricaMi" is the rechargeable transit ticket of ATM (Azienda Trasporti Milanesi),
@@ -50,26 +51,30 @@ import au.id.micolous.metrodroid.util.ImmutableByteArray
  * - 3:      OTP (empty in all observed dumps)
  * - 4:      [86080000] ATM operator marker (constant across observed cards)
  * - 5:      empty
- * - 6-9:    card/system data (MAC-protected; rewritten at reload)
- * - 10-14:  Contract (slot 2; used from the first recharge): header word 0x38071203
+ * - 6-7:    MAC of the two validation slots (rewritten at every validation)
+ * - 8:      empty on single tickets, non-zero on the carnet
+ * - 9:      per-card data (4 bytes), meaning unknown
+ * - 10-14:  Contract (slot 2; populated on the carnet, i.e. the recharge slot)
  * - 15-16:  empty
  * - 17-21:  Contract (slot 1; used on freshly loaded cards)
- * - 22-24:  empty
+ * - 22-23:  empty
  * - Validation log, two alternating slots:
  *   - Slot A: page 6 = MAC, pages 24-26 = event
  *   - Slot B: page 7 = MAC, pages 30-32 = event
- * - 29:       [00000001/00] flag, toggles on some writes (meaning unknown)
- * - 35:     [00000001] status flag
- * - 36:     dynamic configuration: lock bytes / CHK byte = 0xBD (observed)
- * - 37:     CFG0: AUTH0 = 0xFF (data is publicly readable)
- * - 38-40:  CFG1 / PWD / PACK (not read)
+ * - 29:     [00000000/00000001] toggles at every slot-A write (state, not a counter)
+ * - 35:     [00000001] on single tickets, [00000000] on the carnet
+ * - 36:     dynamic configuration, CHK byte = 0xBD (observed on every ATM card)
+ * - 37:     configuration 000000FF: AUTH0 (first byte) is 0x00 here, so user memory is
+ *           publicly readable. The 0xFF is the last byte of the page, not AUTH0.
+ * - 38-40:  configuration / PWD / PACK (not read)
  *
  * Validation event (pages 24-26 / 30-32), observed on 50+ events:
  *
  * - Timestamp page (24 / 30):
- *   - bits 8..23: 16-bit word; the low 13 bits equal 4 x minutes-since-midnight,
- *     the upper 3 bits hold an unresolved per-day/state code. Encoded minutes may
- *     therefore be off by multiples of 0x2000 from the 0x4000 base seen on some days.
+ *   - bits 8..23: 16-bit word; the low 13 bits equal 4 x minutes-since-midnight.
+ *     The upper 3 bits carry an unresolved per-validation code (it changes between
+ *     events of the same day), so they are not a date and not a time offset.
+ *     **The card does not store the validation date**: only the time of day.
  *   - byte 3: 0x04 = ATM reader (metro/Passante), 0x08 = Trenord reader (FS).
  *   - byte 0: status/MAC-related, varies (0xFB..0xFF).
  * - Event page (25 / 31): [kind][0x58][0x20][station]:
@@ -80,17 +85,25 @@ import au.id.micolous.metrodroid.util.ImmutableByteArray
  * - Info page (26 / 32): [kind][reader-dependent bytes][0x5C/0x9C/0x7C..][0x40].
  *   Middle bytes vary per reader bank; not decoded.
  *
- * The contract pages and the counter changes per tap (counter 2 moves by 256/512/768)
- * are shown as raw values ("sviluppi") until their exact semantics are pinned down.
+ * The two slots alternate: slot A holds the newest tap-in, slot B the newest tap-out,
+ * but after an odd number of validations slot A is newer than slot B. The list is
+ * therefore ordered by decoded time (see [orderTaps]) rather than by slot.
+ *
+ * The contract pages and the counter increments per tap are shown as raw values until
+ * their exact semantics are pinned down.
  */
 @Parcelize
 data class Ricaricami2004UltralightTransitData(
         private val mSerial: String?,
         private val mRides: Int? = null,
-        private val mCountersRaw: List<Int> = emptyList(),
+        private val mBlock: Int? = null,
+        private val mEventCounter: Int? = null,
+        private val mCountersRaw: List<Int?> = emptyList(),
         private val mKeyData: ImmutableByteArray? = null,
         private val mContract1: ImmutableByteArray? = null,
         private val mContract2: ImmutableByteArray? = null,
+        private val mContractDesc: Int? = null,
+        private val mTariffName: String? = null,
         private val mTaps: List<Ricaricami2004Tap> = emptyList(),
         private val mLogA: ImmutableByteArray? = null,
         private val mLogB: ImmutableByteArray? = null) : SerialOnlyTransitData() {
@@ -102,11 +115,26 @@ data class Ricaricami2004UltralightTransitData(
     /** Test/parser-friendly view of the remaining rides (null = unknown). */
     val rides: Int? get() = mRides
 
-    /** Decoded validation slots, slot A (oldest) first. */
+    /** Number of loaded ticket blocks (counter 0, high 16 bits); increases on recharge. */
+    val block: Int? get() = mBlock
+
+    /** Raw value of the third one-way counter (increments on every event). */
+    val eventCounter: Int? get() = mEventCounter
+
+    /**
+     * Fourth word of the active contract slot, exposed as an undecoded descriptor:
+     * 0xF923EC02 on every single ticket, 0xF9526C02 on the carnet recharge slot.
+     */
+    val contractDescriptor: Int? get() = mContractDesc
+
+    /** Human-readable ticket name for [contractDescriptor], when the code is known. */
+    val tariffName: String? get() = mTariffName
+
+    /** Decoded validation slots, oldest first. */
     val taps: List<Ricaricami2004Tap> get() = mTaps
 
     /**
-     * The card content is fully readable (AUTH0 = 0xFF), but the contract data is MAC
+     * The card content is fully readable (AUTH0 = 0x00), but the contract data is MAC
      * protected and still undecoded, so it is presented as raw hex.
      */
     override val reason get() = Reason.MORE_RESEARCH_NEEDED
@@ -119,10 +147,19 @@ data class Ricaricami2004UltralightTransitData(
                 ret += ListItem(R.string.ricaricami2004_rides_remaining,
                         FormattedString(mRides.toString()))
             }
-            // Raw counters, per "rich development" scope.
-            if (mCountersRaw.isNotEmpty()) {
-                ret += ListItem(R.string.ricaricami2004_counter_0,
-                        FormattedString(mCountersRaw.joinToString(" ") { it.toString() }))
+            if (mBlock != null) {
+                ret += ListItem(R.string.ricaricami2004_block,
+                        FormattedString(mBlock.toString()))
+            }
+            if (mEventCounter != null) {
+                ret += ListItem(R.string.ricaricami2004_counter_2,
+                        FormattedString(mEventCounter.toString()))
+            }
+            if (mContractDesc != null) {
+                val name = mTariffName
+                ret += ListItem(R.string.ricaricami2004_ticket_type,
+                        FormattedString(if (name != null) name
+                        else NumberUtils.intToHex(mContractDesc)))
             }
             if (mTaps.isNotEmpty()) {
                 ret += HeaderListItem(R.string.ricaricami2004_taps)
@@ -137,6 +174,12 @@ data class Ricaricami2004UltralightTransitData(
             add("Contract 1 (pages 17-21)", mContract1)
             add("Validation slot A (pages 6, 24-26)", mLogA)
             add("Validation slot B (pages 7, 30-32)", mLogB)
+            // Only show the raw counter list when at least one counter was unreadable,
+            // which is when the diagnostic view is actually useful.
+            if (mCountersRaw.any { it == null }) {
+                ret += ListItem(R.string.ricaricami2004_counters_raw,
+                        FormattedString(mCountersRaw.joinToString(" ") { it?.toString() ?: "-" }))
+            }
             return ret
         }
 }
@@ -151,18 +194,33 @@ object Ricaricami2004UltralightTransitFactory : UltralightCardTransitFactory {
     /** Last byte of page 36 (dynamic configuration "CHK" byte) as observed on ATM cards. */
     private const val ATM_CHK_BYTE = 0xBD
 
+    /** First word of every contract slot observed on the dataset. */
+    private const val CONTRACT_HEADER = 0x38071203
+
     /**
      * Station codes from byte 3 of the event pages (raw observations mined from the
      * dataset extendable here). ATM gates use codes 0x30-0x3F, Trenord gates 0x50+.
      */
     private val STATIONS = mapOf(
             0x32 to "Rho Fiera (ATM)",
-            0x33 to "Lima M1",
-            0x34 to "Rondò (M1/M2)",
-            0x36 to "Piola M2",
-            0x3A to "Lambrate M2",
+            0x33 to "Lima (M1)",
+            0x34 to "Rondò (M1)",
+            0x36 to "Piola (M2)",
+            0x3A to "Lambrate (M2)",
             0x51 to "Porta Venezia (Trenord)",
             0x52 to "Rho Fiera (Trenord)")
+
+    /**
+     * Contract descriptor (fourth word of the active contract slot) to a human-readable
+     * ticket name. Every observed value is listed; unknown codes are shown as raw hex
+     * instead of being guessed.
+     *
+     * Observed on the 2025 dataset: 0xF923EC02 on every single ticket and 0xF9526C02 on
+     * the carnet recharge slot.
+     */
+    private val TARIFFS = mapOf(
+            0xF923EC02.toInt() to "Ordinario Mi1-Mi3 90 min",
+            0xF9526C02.toInt() to "Carnet 10 corse (Mi1-Mi3)")
 
     private val CARD_INFO = CardInfo(
             name = NAME,
@@ -193,26 +251,45 @@ object Ricaricami2004UltralightTransitFactory : UltralightCardTransitFactory {
     override fun parseTransitIdentity(card: UltralightCard) =
             TransitIdentity(NAME, getSerial(card))
 
-    override fun parseTransitData(card: UltralightCard) = Ricaricami2004UltralightTransitData(
-            mSerial = getSerial(card),
-            mRides = rideOf(card.counters),
-            mCountersRaw = card.counters,
-            mKeyData = readIfPresent(card, 9, 1),
-            mContract2 = readIfPresent(card, 10, 5),
-            mContract1 = readIfPresent(card, 17, 5),
-            mTaps = listOfNotNull(
-                    parseTap(card, 24),
-                    parseTap(card, 30)),
-            mLogA = readValidationSlot(card, 6, 24),
-            mLogB = readValidationSlot(card, 7, 30))
+    override fun parseTransitData(card: UltralightCard): Ricaricami2004UltralightTransitData {
+        val counters = card.counters
+        val counter0 = counters.getOrNull(0)
+        val descriptor = contractDescriptor(card)
+        return Ricaricami2004UltralightTransitData(
+                mSerial = getSerial(card),
+                mRides = ridesOf(counter0),
+                mBlock = blockOf(counter0),
+                mEventCounter = counters.getOrNull(2),
+                mCountersRaw = counters,
+                mKeyData = readIfPresent(card, 9, 1),
+                mContract2 = readIfPresent(card, 10, 5),
+                mContract1 = readIfPresent(card, 17, 5),
+                mContractDesc = descriptor,
+                mTariffName = descriptor?.let { TARIFFS[it] },
+                mTaps = orderTaps(listOfNotNull(
+                        parseTap(card, 24),
+                        parseTap(card, 30))),
+                mLogA = readValidationSlot(card, 6, 24),
+                mLogB = readValidationSlot(card, 7, 30))
+    }
 
     /**
      * Remaining rides, consistent across every event of the dataset: the low 16 bits
      * of counter 0 hold the inverted ride count of the current ticket block:
      * rides = 65535 - (counter0 & 0xFFFF).
+     *
+     * A missing counter (null) or an erased counter reading 0 gives an unknown value
+     * instead of a nonsense 65535.
      */
-    private fun rideOf(counters: List<Int>): Int? =
-            counters.getOrNull(0)?.let { 65535 - (it and 0xFFFF) }
+    private fun ridesOf(counter0: Int?): Int? {
+        val value = counter0 ?: return null
+        val inverted = value and 0xFFFF
+        if (inverted == 0) return null
+        return 65535 - inverted
+    }
+
+    /** Loaded ticket blocks: the high 16 bits of counter 0 move on every recharge. */
+    private fun blockOf(counter0: Int?): Int? = counter0?.shr(16)
 
     /**
      * Decodes one validation slot (the two alternate tap events).
@@ -245,6 +322,31 @@ object Ricaricami2004UltralightTransitFactory : UltralightCardTransitFactory {
             }
 
     /**
+     * Fourth word of the active contract slot: it is identical on every single ticket
+     * (0xF923EC02) and differs on the carnet recharge slot (0xF9526C02), so it is
+     * exposed as an undecoded descriptor. The contract header is validated first so a
+     * blank or unrelated slot is not reported.
+     */
+    private fun contractDescriptor(card: UltralightCard): Int? {
+        val slot2 = contractAt(card, 10)
+        if (slot2 != null) return slot2.byteArrayToInt(12, 4)
+        val slot1 = contractAt(card, 17)
+        return slot1?.byteArrayToInt(12, 4)
+    }
+
+    /** Returns the 20 bytes of a contract slot when its header matches, else null. */
+    private fun contractAt(card: UltralightCard, startPage: Int): ImmutableByteArray? =
+            try {
+                val pages = card.readPages(startPage, 5)
+                if (pages.isAllZero() || pages.byteArrayToInt(0, 4) != CONTRACT_HEADER) null
+                else pages
+            } catch (e: IndexOutOfBoundsException) {
+                null
+            } catch (e: UnauthorizedException) {
+                null
+            }
+
+    /**
      * The ticket serial number is the ISO 14443 UID: 3 bytes of page 0 followed by the
      * first 4 bytes of page 1.
      */
@@ -261,5 +363,26 @@ object Ricaricami2004UltralightTransitFactory : UltralightCardTransitFactory {
         null
     } catch (e: UnauthorizedException) {
         null
+    }
+
+    /**
+     * Slot A and slot B alternate, so the slot order is not the chronological order:
+     * after the third validation slot A is newer than slot B. Sort by the time of day
+     * and use the 12-hour rule to handle a pair that straddles midnight. When a time is
+     * unknown the original slot order is kept.
+     */
+    internal fun orderTaps(taps: List<Ricaricami2004Tap>): List<Ricaricami2004Tap> {
+        if (taps.size != 2) return taps
+        val a = taps[0].timeMinutes ?: return taps
+        val b = taps[1].timeMinutes ?: return taps
+        return when {
+            a == b -> taps
+            // b looks like it belongs to the next day: a is the older validation.
+            a - b > 12 * 60 -> taps
+            // a looks like it belongs to the next day: b is the older validation.
+            b - a > 12 * 60 -> listOf(taps[1], taps[0])
+            a < b -> taps
+            else -> listOf(taps[1], taps[0])
+        }
     }
 }

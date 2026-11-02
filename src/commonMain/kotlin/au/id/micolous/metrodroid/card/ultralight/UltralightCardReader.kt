@@ -81,8 +81,9 @@ object UltralightCardReader {
 
         // One-way counters are a MIFARE Ultralight EV1 / NTAG feature, signalled by a
         // successful GET_VERSION earlier. Cards without password protection on the
-        // counters return them unauthenticated; anything else is skipped.
-        val counters = mutableListOf<Int>()
+        // counters return them unauthenticated; anything else is recorded as null so a
+        // failed read never shifts the following counters to the wrong index.
+        val counters = mutableListOf<Int?>()
         if (tRaw.versionCmd != null) {
             for (n in 0 until 3) {
                 try {
@@ -91,12 +92,16 @@ object UltralightCardReader {
                         counters += (reply[0].toInt() and 0xff) or
                                 ((reply[1].toInt() and 0xff) shl 8) or
                                 ((reply[2].toInt() and 0xff) shl 16)
+                    } else {
+                        counters += null
                     }
                 } catch (e: CardTransceiveException) {
                     Log.d(TAG, "Unable to read counter $n", e)
+                    counters += null
                     tech.reconnect()
                 } catch (e: CardLostException) {
                     Log.d(TAG, "Card lost while reading counter $n", e)
+                    counters += null
                     tech.reconnect()
                     break
                 }
