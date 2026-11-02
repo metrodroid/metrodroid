@@ -1,0 +1,39 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*' # Si attiva solo quando crei un tag che inizia con 'v' (es. v1.0.0)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Permette ad Actions di creare la release e caricare i file
+
+    steps:
+    - name: Checkout del codice
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive # Metrodroid richiede i sottomoduli per compilare
+
+    - name: Configura Java
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'zulu'
+        java-version: '17' # Cambia in 11 o 21 se il progetto richiede versioni diverse
+
+    - name: Configura Gradle
+      uses: gradle/actions/setup-gradle@v4
+
+    - name: Compila il progetto (Build)
+      run: ./gradlew assembleRelease --stacktrace
+
+    - name: Crea la Release su GitHub
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          **/build/outputs/apk/release/*.apk
+          **/build/outputs/bundle/release/*.aab
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
