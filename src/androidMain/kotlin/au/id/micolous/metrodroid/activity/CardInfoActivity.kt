@@ -192,6 +192,12 @@ class CardInfoActivity : MetrodroidActivity() {
                 }
             }
 
+            // Replacing the adapter resets the pager on subsequent loads.
+            val selectedTab = if (viewPager.adapter != null) {
+                viewPager.currentItem
+            } else {
+                savedInstanceState?.getInt(KEY_SELECTED_TAB, 0) ?: 0
+            }
             val tabsAdapter = TabPagerAdapter(this, viewPager)
 
             if (transitData.balances != null || transitData.subscriptions != null) {
@@ -268,9 +274,8 @@ class CardInfoActivity : MetrodroidActivity() {
                 }
             }
 
-            if (savedInstanceState != null) {
-                viewPager.currentItem =
-                    savedInstanceState.getInt(KEY_SELECTED_TAB, 0)
+            if (tabsAdapter.itemCount > 0) {
+                viewPager.setCurrentItem(selectedTab.coerceIn(0, tabsAdapter.itemCount - 1), false)
             }
         } catch (exception: Exception) {
             handleTransitDataError(card, exception)
