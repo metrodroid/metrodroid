@@ -14,6 +14,7 @@ import au.id.micolous.metrodroid.transit.troika.TroikaUltralightTransitData
 import au.id.micolous.metrodroid.transit.unknown.BlankUltralightTransitFactory
 import au.id.micolous.metrodroid.transit.unknown.UnauthorizedUltralightTransitData
 import au.id.micolous.metrodroid.transit.venezia.VeneziaUltralightTransitFactory
+import au.id.micolous.metrodroid.transit.ricaricami.Ricaricami2004UltralightTransitFactory
 
 object UltralightTransitRegistry {
      val allFactories = listOf(
@@ -29,6 +30,7 @@ object UltralightTransitRegistry {
             PisaUltralightTransitFactory(),
             AmiiboTransitFactory,
             HSLUltralightTransitFactory,
+            Ricaricami2004UltralightTransitFactory,
             NdefUltralightTransitFactory,
 
             BlankUltralightTransitFactory,
